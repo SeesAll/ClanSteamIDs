@@ -1,7 +1,7 @@
 
 # ClanSteamIDs
 **Author:** SeesAll  
-**Version:** 1.0.3  
+**Version:** 1.0.4
 **Game:** Rust (uMod / Oxide)
 
 ClanSteamIDs is a lightweight utility plugin that allows server administrators and authorized users to quickly retrieve SteamIDs for individual players or for all members of a clan.
@@ -175,6 +175,16 @@ Characteristics:
 - No database usage
 
 The plugin only executes logic when a command is used.
+
+---
+
+# Changelog
+
+### 1.0.4
+
+- Restored compatibility with current Rust server console argument handling.
+- Player names, SteamIDs, and clan tags supplied through the console are now safely converted to text.
+- Verified on a live Oxide test server after a fresh wipe.
 
 ---
 

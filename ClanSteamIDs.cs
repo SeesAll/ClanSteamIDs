@@ -1,12 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 using Oxide.Core.Libraries.Covalence;
 using Oxide.Core.Plugins;
 
 namespace Oxide.Plugins
 {
-    [Info("ClanSteamIDs", "SeesAll", "1.0.3")]
+    [Info("ClanSteamIDs", "SeesAll", "1.0.4")]
     [Description("Provides SteamID lookup for individual players and full clan rosters using the Clans plugin.")]
     public class ClanSteamIDs : RustPlugin
     {
@@ -69,7 +70,8 @@ namespace Oxide.Plugins
                 return;
             }
 
-            HandlePlayerLookup(string.Join(" ", arg.Args), message => ReplyToArg(arg, message));
+            string input = string.Join(" ", arg.Args.Select(value => value.ToString()));
+            HandlePlayerLookup(input, message => ReplyToArg(arg, message));
         }
 
         [ConsoleCommand("clanallsteamid")]
@@ -84,7 +86,7 @@ namespace Oxide.Plugins
                 return;
             }
 
-            HandleClanLookup(arg.Args[0], message => ReplyToArg(arg, message));
+            HandleClanLookup(arg.Args[0].ToString().Trim(), message => ReplyToArg(arg, message));
         }
 
         private void HandlePlayerLookup(string input, Action<string> reply)
