@@ -1,7 +1,6 @@
-
 # ClanSteamIDs
 **Author:** SeesAll  
-**Version:** 1.0.4
+**Version:** 1.0.5
 **Game:** Rust (uMod / Oxide)
 
 ClanSteamIDs is a lightweight utility plugin that allows server administrators and authorized users to quickly retrieve SteamIDs for individual players or for all members of a clan.
@@ -27,11 +26,11 @@ It is designed to be extremely lightweight and only performs work when commands 
 
 # Requirements
 
-This plugin requires the **Clans plugin** by **k1lly0u**.
+Clan features require the **Clans plugin** by **k1lly0u**. Individual SteamID lookups still work without Clans; clan information is shown as unavailable. Rust's built-in clans are not supported.
 
 Supported versions:
 - Free Clans plugin (uMod)
-- Premium Clans REBORN plugin (chaoscode)
+- Premium [Clans REBORN](https://rusthq.com/product/clans-reborn) plugin
 
 If the Clans plugin is not installed, clan lookup commands will return an error.
 
@@ -128,7 +127,7 @@ Offline clan members are included.
 
 # Console Commands
 
-These commands can also be run from the server console or RCON.
+These commands can also be run from the server console or RCON, with results returned to the console caller. A player running them in their in-game console still needs the corresponding Oxide permission.
 
 ### Player SteamID lookup
 
@@ -152,13 +151,13 @@ Clan member SteamIDs are retrieved directly from the Clans plugin data, meaning 
 
 ### Player Name Resolution
 
-If a clan member has never been loaded by the current server session, their name may appear as:
+The plugin checks online players, sleepers, and then Oxide's known-player records. If the current server does not know a member's name, it may appear as:
 
 ```
 Unknown
 ```
 
-Their SteamID will still be returned correctly.
+Their SteamID will still be returned correctly. You can also supply a valid SteamID64 directly even if the server has no matching name; this does not prove that the account has played on the server.
 
 ---
 
@@ -180,6 +179,14 @@ The plugin only executes logic when a command is used.
 
 # Changelog
 
+### 1.0.5
+
+- Added offline known-player lookup and candidate SteamIDs for ambiguous names, including duplicate exact names.
+- Distinguished a missing clan provider or malformed roster from a valid empty roster.
+- Returned console and RCON results directly to the caller, with complete rosters in a single response.
+
+See [CHANGELOG.md](CHANGELOG.md) for previous versions.
+
 ### 1.0.4
 
 - Restored compatibility with current Rust server console argument handling.
@@ -190,12 +197,7 @@ The plugin only executes logic when a command is used.
 
 # Compatibility
 
-Tested with:
-
-- Clans (free version)
-- Clans (premium version)
-
-Both plugins expose compatible APIs used by ClanSteamIDs.
+Supports the documented `GetClan`, `GetClanOf` and `GetAllClans` APIs used by Clans (free) and Clans Reborn. Check the installed provider version if a lookup returns unavailable.
 
 ---
 
@@ -215,13 +217,7 @@ oxide.plugins
 
 ### No matching player found
 
-The player must be:
-
-- Online
-- Sleeping
-- Previously known to the server
-
-For completely offline players, use the **clan lookup command** instead.
+Names can be found only if the player is online, sleeping, or known to Oxide on this server. If multiple names match, use the candidate SteamID to choose the correct account. An exact SteamID64 lookup can return the ID even when the name is unknown.
 
 ---
 

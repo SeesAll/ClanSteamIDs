@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using Oxide.Core.Libraries.Covalence;
@@ -7,7 +8,7 @@ using Oxide.Core.Plugins;
 
 namespace Oxide.Plugins
 {
-    [Info("ClanSteamIDs", "SeesAll", "1.0.4")]
+    [Info("ClanSteamIDs", "SeesAll", "1.0.5")]
     [Description("Provides SteamID lookup for individual players and full clan rosters using the Clans plugin.")]
     public class ClanSteamIDs : RustPlugin
     {
@@ -55,7 +56,7 @@ namespace Oxide.Plugins
                 return;
             }
 
-            HandleClanLookup(args[0], message => ReplyToPlayer(player, message));
+            HandleClanLookup(string.Join(" ", args), message => ReplyToPlayer(player, message));
         }
 
         [ConsoleCommand("playersteamid")]
@@ -70,7 +71,7 @@ namespace Oxide.Plugins
                 return;
             }
 
-            string input = string.Join(" ", arg.Args.Select(value => value.ToString()));
+            string input = string.Join(" ", arg.Args.Select(value => Convert.ToString(value, CultureInfo.InvariantCulture)));
             HandlePlayerLookup(input, message => ReplyToArg(arg, message));
         }
 
@@ -86,195 +87,209 @@ namespace Oxide.Plugins
                 return;
             }
 
-            HandleClanLookup(arg.Args[0].ToString().Trim(), message => ReplyToArg(arg, message));
+            var lines = new List<string>();
+            HandleClanLookup(string.Join(" ", arg.Args.Select(value => Convert.ToString(value, CultureInfo.InvariantCulture))), lines.Add);
+            ReplyToArg(arg, string.Join("\n", lines));
         }
+
+        private const ulong SteamIdBase = 76561197960265728UL;
+        private const int MaxChatMatches = 10;
 
         private void HandlePlayerLookup(string input, Action<string> reply)
         {
-            PlayerLookupResult lookup = FindPlayerByNameOrId(input);
-            if (!lookup.Success)
+            input = (input ?? string.Empty).Trim();
+            if (input.Length == 0)
             {
-                reply(lookup.Message);
+                reply("No player name or SteamID was provided.");
                 return;
             }
 
-            BasePlayer target = lookup.Player;
-            string clanTag = GetClanOf(target.UserIDString);
-            string clanText = string.IsNullOrEmpty(clanTag) ? "None" : clanTag;
+            string id;
+            if (TryNormalizeSteamId(input, out id))
+            {
+                ReplyWithPlayer(id, ResolvePlayerName(id), reply);
+                return;
+            }
 
-            reply($"Player: {target.displayName} | SteamID: {target.UserIDString} | Clan: {clanText}");
+            if (input.Length == 17 && input.All(character => character >= '0' && character <= '9'))
+            {
+                reply("That number is not a valid individual SteamID64.");
+                return;
+            }
+
+            var known = new Dictionary<string, string>(StringComparer.Ordinal);
+            AddRuntimePlayers(BasePlayer.activePlayerList, known);
+            AddRuntimePlayers(BasePlayer.sleepingPlayerList, known);
+            foreach (IPlayer player in covalence.Players.All)
+            {
+                if (player != null)
+                    AddKnownPlayer(known, player.Id, player.Name);
+            }
+
+            var matches = known.Where(player => string.Equals(player.Value, input, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matches.Count == 0)
+                matches = known.Where(player => player.Value.IndexOf(input, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+
+            if (matches.Count == 0)
+            {
+                reply($"No matching player found for '{input}'.");
+                return;
+            }
+
+            if (matches.Count != 1)
+            {
+                var candidates = matches.OrderBy(player => player.Value, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(player => player.Key, StringComparer.Ordinal)
+                    .Take(MaxChatMatches)
+                    .Select(player => $"{player.Value} - {player.Key}");
+                string suffix = matches.Count > MaxChatMatches ? $" Showing the first {MaxChatMatches}." : string.Empty;
+                string candidateList = string.Join("\n", candidates);
+                reply($"Multiple players matched '{input}' ({matches.Count}). Use the SteamID.{suffix}\n{candidateList}");
+                return;
+            }
+
+            ReplyWithPlayer(matches[0].Key, matches[0].Value, reply);
+        }
+
+        private void ReplyWithPlayer(string id, string name, Action<string> reply)
+        {
+            string clan = "Unavailable (Clans plugin not loaded)";
+            if (Clans != null)
+            {
+                try
+                {
+                    object result = Clans.Call("GetClanOf", id);
+                    if (result is string tag && !string.IsNullOrWhiteSpace(tag))
+                        clan = tag;
+                    else if (result == null && TryGetClanDirectory(out _))
+                        clan = "None reported";
+                    else
+                        clan = "Unavailable (Clans lookup did not return usable data)";
+                }
+                catch (Exception)
+                {
+                    clan = "Unavailable (Clans lookup failed)";
+                }
+            }
+
+            reply($"Player: {name} | SteamID: {id} | Clan: {clan}");
         }
 
         private void HandleClanLookup(string tag, Action<string> reply)
         {
+            tag = (tag ?? string.Empty).Trim();
+            if (tag.Length == 0)
+            {
+                reply("No clan tag was provided.");
+                return;
+            }
+
             if (Clans == null)
             {
                 reply("Clans plugin not found.");
                 return;
             }
 
-            ClanInfo clanInfo = GetClanInfoByTag(tag);
-            if (clanInfo == null)
+            JObject clan;
+            try
             {
-                reply($"Clan '{tag}' was not found, or the installed Clans plugin did not return usable clan data.");
+                object result = Clans.Call("GetClan", tag);
+                if (result == null)
+                {
+                    if (TryGetClanDirectory(out JArray tags) &&
+                        !tags.Any(entry => string.Equals(entry.Value<string>(), tag, StringComparison.OrdinalIgnoreCase)))
+                        reply($"Clan '{tag}' was not found.");
+                    else
+                        reply($"Clan lookup for '{tag}' is unavailable or could not be verified. Check the installed Clans provider and use the exact tag.");
+                    return;
+                }
+                clan = result as JObject ?? JObject.FromObject(result);
+            }
+            catch (Exception)
+            {
+                reply($"Clan lookup for '{tag}' failed or returned unsupported data.");
                 return;
             }
 
-            if (clanInfo.MemberIds.Count == 0)
+            var members = clan["members"] as JArray;
+            if (members == null)
             {
-                reply($"Clan [{clanInfo.Tag}] has no members.");
+                reply($"Clan '{tag}' was found, but the Clans provider returned an unsupported roster format.");
                 return;
             }
 
-            reply($"Clan [{clanInfo.Tag}] SteamIDs ({clanInfo.MemberIds.Count} members):");
-
-            clanInfo.MemberIds.Sort(StringComparer.Ordinal);
-
-            for (int i = 0; i < clanInfo.MemberIds.Count; i++)
+            var memberIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (JToken entry in members)
             {
-                string memberId = clanInfo.MemberIds[i];
-                string name = ResolvePlayerName(memberId);
-                reply($"{name} - {memberId}");
-            }
-        }
-
-        private string GetClanOf(string playerId)
-        {
-            if (Clans == null || string.IsNullOrEmpty(playerId))
-                return null;
-
-            return Clans.Call("GetClanOf", playerId) as string;
-        }
-
-        private ClanInfo GetClanInfoByTag(string tag)
-        {
-            if (Clans == null || string.IsNullOrWhiteSpace(tag))
-                return null;
-
-            object result = Clans.Call("GetClan", tag);
-            if (result == null)
-                return null;
-
-            JObject clanObject = result as JObject;
-            if (clanObject == null)
-            {
-                try
+                if ((entry.Type != JTokenType.String && entry.Type != JTokenType.Integer) ||
+                    !TryNormalizeSteamId(entry.ToString(), out string memberId))
                 {
-                    clanObject = JObject.FromObject(result);
+                    reply($"Clan '{tag}' was found, but its roster contains invalid member IDs. No partial roster was returned.");
+                    return;
                 }
-                catch
-                {
-                    return null;
-                }
+                memberIds.Add(memberId);
             }
 
-            if (clanObject == null)
-                return null;
-
-            string resolvedTag = clanObject["tag"]?.ToString();
+            JToken returnedTag = clan["tag"];
+            var resolvedTag = returnedTag?.Type == JTokenType.String ? returnedTag.Value<string>() : null;
             if (string.IsNullOrWhiteSpace(resolvedTag))
                 resolvedTag = tag;
 
-            JArray membersArray = clanObject["members"] as JArray;
-            List<string> memberIds = new List<string>();
-            HashSet<string> uniqueIds = new HashSet<string>(StringComparer.Ordinal);
-
-            if (membersArray != null)
+            if (memberIds.Count == 0)
             {
-                for (int i = 0; i < membersArray.Count; i++)
-                {
-                    string memberId = membersArray[i]?.ToString();
-                    if (string.IsNullOrWhiteSpace(memberId))
-                        continue;
-
-                    if (uniqueIds.Add(memberId))
-                        memberIds.Add(memberId);
-                }
+                reply($"Clan [{resolvedTag}] has no members.");
+                return;
             }
 
-            return new ClanInfo
-            {
-                Tag = resolvedTag,
-                MemberIds = memberIds
-            };
+            reply($"Clan [{resolvedTag}] SteamIDs ({memberIds.Count} members):");
+            foreach (var memberId in memberIds.OrderBy(id => id, StringComparer.Ordinal))
+                reply($"{ResolvePlayerName(memberId)} - {memberId}");
         }
 
-        private PlayerLookupResult FindPlayerByNameOrId(string input)
+        private bool TryGetClanDirectory(out JArray tags)
         {
-            if (string.IsNullOrWhiteSpace(input))
-                return PlayerLookupResult.Fail("No player name or SteamID was provided.");
-
-            input = input.Trim();
-
-            if (ulong.TryParse(input, out ulong steamId))
-            {
-                BasePlayer byId = BasePlayer.FindByID(steamId) ?? BasePlayer.FindSleeping(steamId);
-                if (byId != null)
-                    return PlayerLookupResult.Ok(byId);
-            }
-
-            List<BasePlayer> matches = new List<BasePlayer>();
-            HashSet<ulong> seen = new HashSet<ulong>();
-
-            BasePlayer exactMatch = ScanPlayers(BasePlayer.activePlayerList, input, matches, seen);
-            if (exactMatch != null)
-                return PlayerLookupResult.Ok(exactMatch);
-
-            exactMatch = ScanPlayers(BasePlayer.sleepingPlayerList, input, matches, seen);
-            if (exactMatch != null)
-                return PlayerLookupResult.Ok(exactMatch);
-
-            if (matches.Count == 1)
-                return PlayerLookupResult.Ok(matches[0]);
-
-            if (matches.Count > 1)
-                return PlayerLookupResult.Fail($"Multiple players matched '{input}'. Please be more specific or use the SteamID.");
-
-            return PlayerLookupResult.Fail($"No matching player found for '{input}'.");
+            tags = Clans.Call("GetAllClans") as JArray;
+            return tags != null && tags.All(entry =>
+                entry.Type == JTokenType.String && !string.IsNullOrWhiteSpace(entry.Value<string>()));
         }
 
-        private BasePlayer ScanPlayers(IEnumerable<BasePlayer> players, string input, List<BasePlayer> matches, HashSet<ulong> seen)
+        private static bool TryNormalizeSteamId(string value, out string id)
+        {
+            id = null;
+            if (!ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong numeric) ||
+                numeric <= SteamIdBase || numeric > SteamIdBase + uint.MaxValue)
+                return false;
+
+            id = numeric.ToString(CultureInfo.InvariantCulture);
+            return true;
+        }
+
+        private static void AddRuntimePlayers(IEnumerable<BasePlayer> players, IDictionary<string, string> known)
         {
             foreach (BasePlayer player in players)
             {
-                if (player == null || !seen.Add(player.userID))
-                    continue;
-
-                if (IsExactPlayerMatch(player, input))
-                    return player;
-
-                if (IsPartialPlayerMatch(player, input))
-                    matches.Add(player);
+                if (player != null)
+                    AddKnownPlayer(known, player.UserIDString, player.displayName);
             }
-
-            return null;
         }
 
-        private bool IsExactPlayerMatch(BasePlayer player, string input)
+        private static void AddKnownPlayer(IDictionary<string, string> known, string candidateId, string name)
         {
-            return player.UserIDString.Equals(input, StringComparison.OrdinalIgnoreCase) ||
-                   player.displayName.Equals(input, StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(name) && TryNormalizeSteamId(candidateId, out string id) && !known.ContainsKey(id))
+                known.Add(id, name);
         }
 
-        private bool IsPartialPlayerMatch(BasePlayer player, string input)
+        private string ResolvePlayerName(string id)
         {
-            return player.displayName.IndexOf(input, StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        private string ResolvePlayerName(string steamId)
-        {
-            if (ulong.TryParse(steamId, out ulong userId))
+            if (ulong.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out ulong userId))
             {
                 BasePlayer player = BasePlayer.FindByID(userId) ?? BasePlayer.FindSleeping(userId);
                 if (player != null && !string.IsNullOrWhiteSpace(player.displayName))
                     return player.displayName;
-
-                IPlayer covalencePlayer = covalence.Players.FindPlayerById(steamId);
-                if (covalencePlayer != null && !string.IsNullOrWhiteSpace(covalencePlayer.Name))
-                    return covalencePlayer.Name;
             }
 
-            return "Unknown";
+            IPlayer known = covalence.Players.FindPlayerById(id);
+            return known != null && !string.IsNullOrWhiteSpace(known.Name) ? known.Name : "Unknown";
         }
 
         private bool HasPermission(BasePlayer player, string perm)
@@ -286,7 +301,6 @@ namespace Oxide.Plugins
         {
             if (arg == null)
                 return false;
-
             if (arg.Connection == null)
                 return true;
 
@@ -297,7 +311,7 @@ namespace Oxide.Plugins
                 return false;
             }
 
-            if (!permission.UserHasPermission(player.UserIDString, perm))
+            if (!HasPermission(player, perm))
             {
                 ReplyToArg(arg, "You do not have permission to use this command.");
                 return false;
@@ -308,59 +322,14 @@ namespace Oxide.Plugins
 
         private void ReplyToPlayer(BasePlayer player, string message)
         {
-            if (player == null || string.IsNullOrWhiteSpace(message))
-                return;
-
-            SendReply(player, message);
+            if (player != null && !string.IsNullOrWhiteSpace(message))
+                SendReply(player, message);
         }
 
-        private void ReplyToArg(ConsoleSystem.Arg arg, string message)
+        private static void ReplyToArg(ConsoleSystem.Arg arg, string message)
         {
-            if (arg == null || string.IsNullOrWhiteSpace(message))
-                return;
-
-            if (arg.Connection != null)
-            {
-                BasePlayer player = arg.Connection.player as BasePlayer;
-                if (player != null)
-                {
-                    SendReply(player, message);
-                    return;
-                }
-            }
-
-            Puts(message);
-        }
-
-        private class ClanInfo
-        {
-            public string Tag;
-            public List<string> MemberIds = new List<string>();
-        }
-
-        private class PlayerLookupResult
-        {
-            public bool Success;
-            public BasePlayer Player;
-            public string Message;
-
-            public static PlayerLookupResult Ok(BasePlayer player)
-            {
-                return new PlayerLookupResult
-                {
-                    Success = true,
-                    Player = player
-                };
-            }
-
-            public static PlayerLookupResult Fail(string message)
-            {
-                return new PlayerLookupResult
-                {
-                    Success = false,
-                    Message = message
-                };
-            }
+            if (arg != null && !string.IsNullOrWhiteSpace(message))
+                arg.ReplyWith(message);
         }
     }
 }
